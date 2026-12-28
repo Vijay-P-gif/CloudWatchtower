@@ -1,0 +1,7 @@
+﻿*
+!*.py
+!versions/
+!versions/*.py
+!requirements.txt
+!alembic.ini
+test_*.py

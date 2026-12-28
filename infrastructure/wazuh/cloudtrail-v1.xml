@@ -1,0 +1,10 @@
+﻿<wodle name="aws-s3">
+  <disabled>yes</disabled>
+  <interval>10m</interval>
+  <run_on_start>no</run_on_start>
+  <skip_on_error>no</skip_on_error>
+  <bucket type="cloudtrail">
+    <name>REPLACE_PRIVATE_BUCKET</name>
+    <aws_profile>REPLACE_TEMPORARY_PROFILE</aws_profile>
+  </bucket>
+</wodle>

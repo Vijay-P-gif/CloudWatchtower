@@ -1,0 +1,47 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RegionalReadOperations",
+      "Effect": "Allow",
+      "Action": [
+        "cloudtrail:LookupEvents",
+        "cloudtrail:DescribeTrails",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeVolumes",
+        "rds:DescribeDBInstances"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {"aws:RequestedRegion": ["ap-south-1"]}
+      }
+    },
+    {
+      "Sid": "TrailStatus",
+      "Effect": "Allow",
+      "Action": "cloudtrail:GetTrailStatus",
+      "Resource": "arn:aws:cloudtrail:*:123456789012:trail/*"
+    },
+    {
+      "Sid": "GlobalInventory",
+      "Effect": "Allow",
+      "Action": ["iam:ListUsers", "s3:ListAllMyBuckets", "s3:GetAccountPublicAccessBlock"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "UserSecurityMetadata",
+      "Effect": "Allow",
+      "Action": ["iam:ListMFADevices", "iam:ListAccessKeys"],
+      "Resource": "arn:aws:iam::123456789012:user/*"
+    },
+    {
+      "Sid": "BucketPublicAccessMetadata",
+      "Effect": "Allow",
+      "Action": ["s3:GetBucketPublicAccessBlock", "s3:GetBucketPolicyStatus", "s3:GetBucketAcl"],
+      "Resource": "arn:aws:s3:::*",
+      "Condition": {
+        "StringEquals": {"s3:ResourceAccount": "123456789012"}
+      }
+    }
+  ]
+}

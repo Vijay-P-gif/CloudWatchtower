@@ -1,0 +1,1 @@
+{"aws":{"eventSource":"cloudtrail.amazonaws.com","eventName":"StopLogging","eventID":"lab-wazuh","eventTime":"2026-01-01T01:00:00Z","awsRegion":"ap-south-1","errorCode":"AccessDenied"}}

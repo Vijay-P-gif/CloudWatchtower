@@ -1,0 +1,8 @@
+﻿# Understanding collection
+[LookupEvents](https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_LookupEvents.html) is regional and limited to recent history, generally 90 days. This collector requests management events. IAM global activity may require us-east-1. A quiet Mumbai dashboard cannot prove inactivity worldwide. S3 object data events, network activity and older history may require separate logging.
+
+The first default window covers one hour. Subsequent unfiltered runs overlap the checkpoint by 15 minutes. A capped result never advances it. Increase the cap or investigate a narrower explicit time range. Explicit ranges and filters never advance the checkpoint. Very late records can still be missed. Replay does not automatically rebuild every previous correlation.
+
+[Record reference](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-record-contents.html) and [sign-in examples](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html) explain the fields. Unknown MFA remains null. No recorded error does not prove a durable change. Confirm actual state independently with authorized read access. Missing time or ID rejects the batch. Live actor, IP, user agent and resource labels use short digests. These are pseudonyms and may be guessable.
+
+Use scripts/log_analyzer.py with a local private JSON or gzipped export. --generate prints a synthetic LookupEvents fixture. The optional integrations.s3_events helper reads a single specified log object with a decompressed size limit. Automatic bucket discovery is disabled.

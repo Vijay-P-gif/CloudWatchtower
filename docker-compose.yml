@@ -1,0 +1,51 @@
+﻿services:
+  database:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: tower
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a generated hex password in .env}
+    volumes:
+      - database:/var/lib/postgresql
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "tower"]
+      interval: 5s
+      retries: 12
+  api:
+    build: ./backend
+    environment:
+      MODE: demo
+      DATABASE_URL: postgresql+psycopg://tower:${POSTGRES_PASSWORD}@database/tower
+      AUDIT_KEY_FILE: /var/lib/cloudwatchtower/audit.key
+      AUDIT_CHECKPOINT_DIR: /var/lib/cloudwatchtower/checkpoints
+      REPORT_EXPORT_DIR: /var/lib/cloudwatchtower/exports
+    volumes:
+      - audit-key:/var/lib/cloudwatchtower
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [storage, web]
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 10s
+      retries: 10
+  ui:
+    build: ./frontend
+    environment:
+      API_URL: http://api:8000
+    ports: ["127.0.0.1:5173:5173"]
+    networks: [web]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:5173').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+networks:
+  web:
+  storage:
+    internal: true
+volumes:
+  database:
+  audit-key:

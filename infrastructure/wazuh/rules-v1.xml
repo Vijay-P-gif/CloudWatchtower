@@ -1,0 +1,8 @@
+﻿<group name="tower,aws,">
+  <rule id="110031" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="aws.eventSource">^cloudtrail.amazonaws.com$</field>
+    <field name="aws.eventName">^StopLogging$</field>
+    <description>Review CloudTrail logging request and outcome</description>
+  </rule>
+</group>
