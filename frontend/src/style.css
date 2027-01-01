@@ -280,6 +280,78 @@ article {
 .evidence-timeline .tools {
   margin: 0;
 }
+.evidence-coverage {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding: 18px 0 0;
+}
+.evidence-coverage h3 { margin-top: 0; }
+.coverage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin: 0 0 14px;
+}
+.coverage-meta dt { color: var(--muted); font-size: 12px; }
+.coverage-meta dd { margin: 2px 0 0; font-weight: 600; }
+.coverage-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 8px;
+  list-style: none;
+  margin: 12px 0 18px;
+  padding: 0;
+}
+.coverage-counts li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 10px;
+  text-transform: capitalize;
+}
+.coverage-counts strong {
+  color: var(--ink);
+  background: transparent;
+  padding: 0;
+}
+.coverage-requirements { list-style: none; margin: 0; padding: 0; }
+.coverage-requirements > li {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 9px;
+  overflow-wrap: anywhere;
+}
+.coverage-requirement-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.coverage-requirement-heading h4 { margin: 0; font-size: 14px; }
+.coverage-state {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-weight: 650;
+  text-transform: capitalize;
+}
+.coverage-state[data-state="observed"] { color: #55d6a2; border-color: #2e8a6b; }
+.coverage-state[data-state="not_observed"] { color: var(--muted); border-color: var(--line); }
+.coverage-state[data-state="unavailable"] { color: #ffbd66; border-color: #9f7028; }
+.coverage-state[data-state="not_applicable"] { color: var(--muted); background: #8290a015; }
+.coverage-state-note,
+.coverage-conflict-notice {
+  border-inline-start: 3px solid #9f7028;
+  padding-inline-start: 9px;
+}
+.coverage-references { padding-inline-start: 20px; }
+.coverage-references a { color: var(--blue); }
+.coverage-conflict-notice { margin-top: 16px; }
 .evidence-timeline summary,
 .mapping-list a {
   color: var(--blue);

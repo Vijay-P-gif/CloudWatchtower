@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from sqlalchemy import exists, func, select
 
 import attack
+import evidence_coverage
 import queries
+import state_linking
 import store
 from events import region_list, regions, stamp, timedelta
 from schema import (
@@ -18,6 +20,7 @@ from schema import (
     events,
     findings,
     incidents,
+    posture_runs,
     ruleset,
 )
 from security_search import safe_event
@@ -452,25 +455,69 @@ def entry(c, scope, identifier):
 
 
 def encode(row):
-    rule = RULES[row.rule]
+    rule = RULES.get(row.rule)
+    data = row.data if isinstance(row.data, dict) else {}
     return dict(
         id=row.id,
         rule=row.rule,
-        name=rule.name,
+        name=rule.name if rule else row.rule,
         account=row.account,
         status=row.status,
         first=row.first,
         last=row.last,
-        severity=row.data["severity"],
-        explanation=rule.explanation,
-        investigate=rule.investigate,
-        mappings=attack.mappings("correlations", row.rule),
+        severity=data.get("severity", "Informational"),
+        explanation=rule.explanation if rule else "Unsupported correlation rule.",
+        investigate=rule.investigate if rule else "Review the linked source events.",
+        mappings=attack.mappings("correlations", row.rule) if rule else [],
     )
 
 
 def details(c, scope, row):
-    proof = select(correlation_evidence.c.event).where(
-        correlation_evidence.c.correlation == row.id
+    proof_join = (
+        correlation_evidence.join(
+            correlations, correlations.c.id == correlation_evidence.c.correlation
+        )
+        .join(events, events.c.id == correlation_evidence.c.event)
+        .join(index, index.c.id == events.c.id)
+    )
+    proof_scope = (
+        correlation_evidence.c.correlation == row.id,
+        correlations.c.id == row.id,
+        correlations.c.scope == scope,
+        correlations.c.account == row.account,
+        events.c.scope == scope,
+        index.c.scope == scope,
+        index.c.account == row.account,
+    )
+    association_count = c.scalar(
+        select(func.count())
+        .select_from(
+            correlation_evidence.join(
+                correlations, correlations.c.id == correlation_evidence.c.correlation
+            )
+        )
+        .where(
+            correlation_evidence.c.correlation == row.id,
+            correlations.c.id == row.id,
+            correlations.c.scope == scope,
+            correlations.c.account == row.account,
+        )
+    )
+    scoped_count = c.scalar(
+        select(func.count()).select_from(proof_join).where(*proof_scope)
+    )
+    proof_rows = c.execute(
+        select(events.c.id, events.c.time, events.c.data)
+        .select_from(proof_join)
+        .where(*proof_scope)
+        .order_by(index.c.time, index.c.id)
+        .limit(evidence_coverage.MAX_ASSESSMENT_ROWS + 1)
+    ).all()
+    evidence_ids = [item.id for item in proof_rows[:500]]
+    authorized_event_ids = select(index.c.id).where(
+        index.c.scope == scope,
+        index.c.account == row.account,
+        index.c.id.in_(evidence_ids),
     )
     evidence = [
         safe_event(item)
@@ -478,23 +525,158 @@ def details(c, scope, row):
             c,
             "events",
             queries.base("events", scope)
-            .where(events.c.id.in_(proof))
+            .where(events.c.id.in_(authorized_event_ids))
             .order_by(events.c.time, events.c.id)
             .limit(500),
         )
     ]
-    identifiers = [item["id"] for item in evidence]
-    alerts = queries.read(
+    alert_rows = queries.read(
         c,
         "findings",
         queries.base("findings", scope)
-        .where(findings.c.event.in_(identifiers))
+        .where(findings.c.event.in_(authorized_event_ids))
         .order_by(events.c.time, findings.c.id)
-        .limit(500),
+        .limit(501),
     )
+    alert_rows_truncated = len(alert_rows) > 500
+    alerts = alert_rows[:500]
+    findings_by_event = defaultdict(list)
+    for alert in alert_rows[:500]:
+        findings_by_event[alert["event"]].append(
+            {"id": alert["id"], "severity": alert.get("severity")}
+        )
+
+    coverage_records = []
+    missing_reference = False
+    for item in proof_rows:
+        facts = dict(item.data) if isinstance(item.data, dict) else {}
+        facts["event_row_id"] = item.id
+        facts["findings"] = findings_by_event.get(item.id, [])
+        if not isinstance(facts.get("eventId"), str) or not facts["eventId"]:
+            missing_reference = True
+        if not isinstance(facts.get("time"), str) or not facts["time"]:
+            missing_reference = True
+        coverage_records.append(facts)
+
+    incomplete_reason = None
+    if association_count != scoped_count:
+        incomplete_reason = "account_scoped_evidence_mismatch"
+    elif missing_reference:
+        incomplete_reason = "source_reference_missing"
+    elif alert_rows_truncated:
+        incomplete_reason = "finding_processing_limit_reached"
+    elif scoped_count != len(proof_rows):
+        incomplete_reason = "evidence_set_incomplete"
+    complete = (
+        incomplete_reason is None
+        and scoped_count <= evidence_coverage.MAX_ASSESSMENT_ROWS
+    )
+    coverage = evidence_coverage.calculate(
+        row.rule,
+        coverage_records,
+        complete=complete,
+        subject=row.subject,
+        incomplete_reason=incomplete_reason,
+    )
+    coverage.update(
+        rule=row.rule,
+        assessment_bounds={
+            "first_event_time": row.first,
+            "last_event_time": row.last,
+            "search_basis": "linked_correlation_evidence",
+            "mode_scope": "active_scope",
+            "account_partition": "authorized_correlation_account",
+            "collection_completeness": "not_established",
+        },
+    )
+    coverage.setdefault(
+        "conflict_limitation",
+        "Cross-event semantic conflict checks are unavailable because current normalized fields do not support safe contradiction semantics.",
+    )
+    typed_property_evidence = []
+    for item in proof_rows[:500]:
+        facts = item.data if isinstance(item.data, dict) else {}
+        records = facts.get("typedEvidence")
+        if not isinstance(records, list):
+            continue
+        event_id = facts.get("eventId")
+        event_time = item.time
+        if not isinstance(event_id, str) or not event_id:
+            continue
+        for record in records:
+            serialized = evidence_coverage.serialize_typed_property(
+                record,
+                event_row_id=item.id,
+                event_id=event_id,
+                event_time=event_time,
+                account_id=row.account,
+                event_source=facts.get("source"),
+                event_name=facts.get("name"),
+                resource=facts.get("resource"),
+                event_region=facts.get("region"),
+                request_error=facts.get("error"),
+            )
+            if serialized is not None:
+                typed_property_evidence.append(serialized)
+    coverage["typed_property_evidence"] = typed_property_evidence
+    state_assessments = []
+    if typed_property_evidence:
+        posture_rows = c.execute(
+            select(posture_runs.c.id, posture_runs.c.time, posture_runs.c.data)
+            .where(posture_runs.c.scope == scope)
+            .order_by(posture_runs.c.id.desc())
+            .limit(101)
+        ).all()
+        history_limited = len(posture_rows) > 100
+        observations = []
+        for posture_row in posture_rows[:100]:
+            data = posture_row.data if isinstance(posture_row.data, dict) else {}
+            checks = data.get("checks")
+            if not isinstance(checks, list):
+                continue
+            for check in checks:
+                if not isinstance(check, dict):
+                    continue
+                observation = check.get("stateObservation")
+                if isinstance(observation, dict):
+                    observations.append(
+                        dict(observation)
+                        | {
+                            "evidence_reference": {
+                                "posture_run_id": posture_row.id,
+                                "posture_check_id": check.get("id"),
+                                "posture_run_time": posture_row.time,
+                            }
+                        }
+                    )
+        grouped_requests = defaultdict(list)
+        for item in typed_property_evidence:
+            grouped_requests[item["evidence_reference"]["event_row_id"]].append(item)
+        for event_row_id, request_items in grouped_requests.items():
+            assessment = state_linking.assess_request_observation(
+                request_items, observations, history_limited=history_limited
+            )
+            assessment["request_reference"]["event_row_id"] = event_row_id
+            state_assessments.append(assessment)
+    coverage["state_observation_assessments"] = state_assessments
+    coverage["processing_limits"].update(
+        finding_rows_received=len(alert_rows),
+        finding_rows_limit=500,
+        findings_truncated=alert_rows_truncated,
+    )
+
     case = c.scalar(
-        select(correlation_cases.c.incident).where(
-            correlation_cases.c.correlation == row.id
+        select(correlation_cases.c.incident)
+        .select_from(
+            correlation_cases.join(
+                correlations,
+                correlations.c.id == correlation_cases.c.correlation,
+            )
+        )
+        .where(
+            correlation_cases.c.correlation == row.id,
+            correlations.c.scope == scope,
+            correlations.c.account == row.account,
         )
     )
     return dict(
@@ -502,7 +684,8 @@ def details(c, scope, row):
         evidence=evidence,
         alerts=alerts,
         incident=case,
-        event_count=c.scalar(select(func.count()).select_from(proof.subquery())),
+        evidence_coverage=coverage,
+        event_count=scoped_count,
         identities=sorted({e["actor"] for e in evidence if e.get("actor")}),
         resources=sorted({e["resource"] for e in evidence if e.get("resource")}),
     )

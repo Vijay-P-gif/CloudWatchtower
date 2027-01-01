@@ -8,6 +8,17 @@ def region_list(value):
 
 regions = region_list(os.getenv("REGIONS", "ap-south-1")) or ["ap-south-1"]
 
+S3_PAB_CONTRACT_ID = "aws.s3.bucket-public-access-block"
+S3_PAB_CONTRACT_VERSION = 1
+S3_PAB_SOURCE = "s3.amazonaws.com"
+S3_PAB_EVENT = "PutBucketPublicAccessBlock"
+S3_PAB_PROPERTIES = {
+    "BlockPublicAcls": "s3.bucket_public_access_block.block_public_acls",
+    "IgnorePublicAcls": "s3.bucket_public_access_block.ignore_public_acls",
+    "BlockPublicPolicy": "s3.bucket_public_access_block.block_public_policy",
+    "RestrictPublicBuckets": "s3.bucket_public_access_block.restrict_public_buckets",
+}
+
 
 def now():
     return datetime.now(UTC).replace(microsecond=0)
@@ -65,6 +76,105 @@ def exposed(p):
     return False
 
 
+def _bucket_public_access_property(
+    event,
+    property_name,
+    *,
+    event_id,
+    event_time,
+    account_id,
+    subject_id,
+):
+    """Return one allowlisted, typed property record without retaining raw input."""
+    property_id = (
+        S3_PAB_PROPERTIES.get(property_name)
+        if isinstance(property_name, str)
+        else None
+    )
+    safe_property_name = (
+        property_name
+        if isinstance(property_name, str)
+        and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", property_name)
+        else "unsupported"
+    )
+    base = {
+        "contract_id": S3_PAB_CONTRACT_ID,
+        "contract_version": S3_PAB_CONTRACT_VERSION,
+        "event_source": S3_PAB_SOURCE,
+        "event_name": S3_PAB_EVENT,
+        "subject_type": "s3_bucket",
+        "subject_id": subject_id,
+        "property_id": property_id or safe_property_name,
+        "value_type": "boolean" if property_id else None,
+        "presence_state": "unsupported" if property_id is None else "unavailable",
+        "evidence_kind": "request_parameter",
+        "evidence_reference": {
+            "event_id": event_id,
+            "event_time": event_time,
+            "account_id": account_id,
+        },
+    }
+    if property_id is None:
+        return {**base, "unavailable_reason": "property_not_in_contract"}
+
+    params = event.get("requestParameters")
+    if not isinstance(params, dict):
+        return {**base, "unavailable_reason": "request_parameters_not_object"}
+
+    if not subject_id:
+        return {**base, "unavailable_reason": "subject_identity_missing"}
+    if not account_id:
+        return {**base, "unavailable_reason": "account_identifier_missing"}
+    if not event_id or not event_time:
+        return {**base, "unavailable_reason": "source_reference_missing"}
+
+    if "PublicAccessBlockConfiguration" not in params:
+        if "publicAccessBlock" in params:
+            return {**base, "unavailable_reason": "configuration_values_not_recorded"}
+        return {**base, "unavailable_reason": "configuration_container_absent"}
+
+    configuration = params["PublicAccessBlockConfiguration"]
+    if not isinstance(configuration, dict):
+        reason = (
+            "configuration_container_null"
+            if configuration is None
+            else "configuration_container_not_object"
+        )
+        return {**base, "unavailable_reason": reason}
+
+    if property_name not in configuration:
+        return {**base, "presence_state": "absent"}
+    value = configuration[property_name]
+    if value is None:
+        return {**base, "presence_state": "present_null", "normalized_value": None}
+    if type(value) is not bool:
+        return {**base, "unavailable_reason": "property_value_not_boolean"}
+    return {**base, "presence_state": "present", "normalized_value": value}
+
+
+def bucket_public_access_provenance(
+    event, *, event_id, event_time, account_id, subject_id
+):
+    """Extract the four versioned S3 bucket PublicAccessBlock request properties."""
+    if (
+        not isinstance(event, dict)
+        or event.get("eventSource") != S3_PAB_SOURCE
+        or event.get("eventName") != S3_PAB_EVENT
+    ):
+        return []
+    return [
+        _bucket_public_access_property(
+            event,
+            name,
+            event_id=event_id,
+            event_time=event_time,
+            account_id=account_id,
+            subject_id=subject_id,
+        )
+        for name in S3_PAB_PROPERTIES
+    ]
+
+
 def parse(row, demo=False):
     e = obj(row).get("CloudTrailEvent", row)
     if isinstance(e, str):
@@ -115,7 +225,7 @@ def parse(row, demo=False):
     event_id = clean(e.get("eventID") or row.get("EventId"))
     if not event_id:
         raise ValueError("Missing event ID")
-    return dict(
+    result = dict(
         eventId=event_id,
         time=t.isoformat(),
         ist=t.astimezone(timezone(timedelta(hours=5, minutes=30))).isoformat(),
@@ -161,6 +271,19 @@ def parse(row, demo=False):
             re.search("admin|security|breakglass", str(p.get("roleArn", "")), re.I)
         ),
     )
+    if source == S3_PAB_SOURCE and name == S3_PAB_EVENT:
+        result["typedEvidence"] = bucket_public_access_provenance(
+            e,
+            event_id=event_id,
+            event_time=t.isoformat(),
+            account_id=result["account"],
+            subject_id=(
+                label(p["bucketName"])
+                if isinstance(p.get("bucketName"), str) and p["bucketName"]
+                else None
+            ),
+        )
+    return result
 
 
 # Service, operations, urgency, review objective

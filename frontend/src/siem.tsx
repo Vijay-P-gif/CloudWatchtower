@@ -104,6 +104,253 @@ function Evidence({ rows }: { rows: Row[] }) {
   );
 }
 
+const coverageStates = [
+  "observed",
+  "not_observed",
+  "unavailable",
+  "not_applicable",
+] as const;
+
+function EvidenceCoverage({ coverage }: { coverage?: Row }) {
+  if (!coverage || typeof coverage !== "object")
+    return (
+      <section className="evidence-coverage" aria-labelledby="coverage-title">
+        <h3 id="coverage-title">Evidence coverage</h3>
+        <p>Evidence coverage is unavailable in this response.</p>
+      </section>
+    );
+
+  const counts = coverage.coverage_counts || {};
+  const requirements = Array.isArray(coverage.requirements)
+    ? coverage.requirements
+    : [];
+  const typedProperties = Array.isArray(coverage.typed_property_evidence)
+    ? coverage.typed_property_evidence
+    : [];
+  const stateAssessments = Array.isArray(coverage.state_observation_assessments)
+    ? coverage.state_observation_assessments
+    : [];
+  const percentage =
+    coverage.percentage && typeof coverage.percentage.value === "number"
+      ? coverage.percentage
+      : undefined;
+
+  return (
+    <section className="evidence-coverage" aria-labelledby="coverage-title">
+      <h3 id="coverage-title">Evidence coverage</h3>
+      <dl className="coverage-meta">
+        <div>
+          <dt>Contract version</dt>
+          <dd>{coverage.contract_version || "Unavailable"}</dd>
+        </div>
+        <div>
+          <dt>Assessment status</dt>
+          <dd>{coverage.assessment_status || "Unavailable"}</dd>
+        </div>
+        {percentage && (
+          <div>
+            <dt>Coverage percentage</dt>
+            <dd>
+              {percentage.value}% ({percentage.numerator}/
+              {percentage.denominator})
+            </dd>
+          </div>
+        )}
+      </dl>
+      <ul className="coverage-counts" aria-label="Coverage counts">
+        {coverageStates.map((state) => (
+          <li key={state}>
+            <span>{state.replaceAll("_", " ")}</span>
+            <strong>{Number(counts[state] || 0)}</strong>
+          </li>
+        ))}
+      </ul>
+      {requirements.length ? (
+        <ol className="coverage-requirements">
+          {requirements.map((requirement: Row) => {
+            const status = coverageStates.includes(requirement.status)
+              ? requirement.status
+              : "unavailable";
+            const refs = Array.isArray(requirement.source_references)
+              ? requirement.source_references
+              : [];
+            const reasons = Array.isArray(requirement.unavailable_reasons)
+              ? requirement.unavailable_reasons
+              : [];
+            return (
+              <li key={requirement.id}>
+                <div className="coverage-requirement-heading">
+                  <h4>{requirement.id || "Unidentified requirement"}</h4>
+                  <span className="coverage-state" data-state={status}>
+                    {status.replaceAll("_", " ")}
+                  </span>
+                </div>
+                <p>{requirement.description || "No description supplied."}</p>
+                {status === "not_observed" && (
+                  <p className="coverage-state-note">
+                    No matching evidence was observed in the linked correlation
+                    evidence set. This does not establish that the activity
+                    never happened.
+                  </p>
+                )}
+                {status === "not_applicable" &&
+                  requirement.not_applicable_reason && (
+                    <p>
+                      Not applicable: {requirement.not_applicable_reason}
+                    </p>
+                  )}
+                {reasons.length > 0 && (
+                  <div>
+                    <strong>Unavailable reason</strong>
+                    <ul>
+                      {reasons.map((reason: string) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {refs.length > 0 && (
+                  <div>
+                    <strong>Evidence references</strong>
+                    <ul className="coverage-references">
+                      {refs.map((reference: Row, index: number) => (
+                        <li
+                          key={`${reference.event_row_id ?? "event"}-${reference.finding_id ?? index}`}
+                        >
+                          {reference.event_row_id != null ? (
+                            <Link
+                              to={`/investigation/${reference.event_row_id}`}
+                            >
+                              Event {reference.event_id || reference.event_row_id}
+                            </Link>
+                          ) : (
+                            <span>{reference.event_id || "Event reference"}</span>
+                          )}
+                          {reference.finding_id != null &&
+                            ` · Finding ${reference.finding_id}`}
+                          {reference.severity && ` · ${reference.severity}`}
+                          {reference.event_time &&
+                            ` · ${timestamp(reference.event_time)}`}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      ) : (
+        <p>No requirements are available for this assessment.</p>
+      )}
+      {typedProperties.length > 0 && (
+        <div className="typed-property-evidence">
+          <h4>Typed request evidence</h4>
+          <ul>
+            {typedProperties.map((property: Row, index: number) => (
+              <li key={`${property.evidence_reference?.event_row_id ?? index}-${property.property_id}`}>
+                <strong>{property.property_id || "Unsupported property"}</strong>
+                {` · ${property.presence_state || "unavailable"}`}
+                {property.presence_state === "present" &&
+                  ` · Value: ${String(property.normalized_value)}`}
+                {property.presence_state === "present_null" && " · Value: null"}
+                {property.unavailable_reason && ` · ${property.unavailable_reason}`}
+                {property.subject_id && ` · Subject: ${property.subject_id}`}
+                {property.evidence_reference?.event_row_id != null && (
+                  <>
+                    {" · "}
+                    <Link
+                      to={`/investigation/${property.evidence_reference.event_row_id}`}
+                    >
+                      Source event {property.evidence_reference.event_id || property.evidence_reference.event_row_id}
+                    </Link>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p>These values describe logged request parameters, not confirmed AWS configuration.</p>
+        </div>
+      )}
+      {stateAssessments.length > 0 && (
+        <div className="typed-property-evidence state-observation-evidence">
+          <h4>Independent resulting-state observations</h4>
+          <ul>
+            {stateAssessments.map((assessment: Row, index: number) => (
+              <li key={`${assessment.request_reference?.event_row_id ?? index}-state`}>
+                <strong>Observation: {assessment.result_observation || "unassessed"}</strong>
+                {assessment.request_result && ` · Request result: ${assessment.request_result}`}
+                {assessment.observation?.observed_at &&
+                  ` · Observed at: ${timestamp(assessment.observation.observed_at)}`}
+                {assessment.observation?.evidence_reference?.posture_run_id != null &&
+                  ` · Posture run #${assessment.observation.evidence_reference.posture_run_id}, check ${assessment.observation.evidence_reference.posture_check_id ?? "unknown"}`}
+                {assessment.reason && ` · ${assessment.reason}`}
+                {Array.isArray(assessment.comparisons) && assessment.comparisons.length > 0 && (
+                  <ul>
+                    {assessment.comparisons.map((comparison: Row) => (
+                      <li key={comparison.property_id}>
+                        {comparison.property_id}: {comparison.status}
+                        {comparison.status === "matches" || comparison.status === "differs"
+                          ? ` (request ${String(comparison.requested_value)}, observed ${String(comparison.observed_value)})`
+                          : ""}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p>Temporal comparison only; causality is not established.</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="coverage-conflict-notice" role="note">
+        {coverage.cross_event_assessment && (
+          <p>
+            Cross-event conflict assessment: {coverage.cross_event_assessment.status || "unassessed"}
+            {coverage.cross_event_assessment.reason &&
+              ` · ${coverage.cross_event_assessment.reason}`}
+          </p>
+        )}
+        {Array.isArray(coverage.conflicts) && coverage.conflicts.length > 0 ? (
+          <>
+            <strong>Conflicting evidence</strong>
+            <ul>
+              {coverage.conflicts.map((conflict: Row, index: number) => (
+                <li key={`${conflict.type || "conflict"}-${conflict.event_row_id ?? index}`}>
+                  {conflict.type || "Evidence conflict"}
+                  {Array.isArray(conflict.differing_fields) &&
+                    conflict.differing_fields.length > 0 &&
+                    ` · Fields: ${conflict.differing_fields.join(", ")}`}
+                  {conflict.event_row_id != null &&
+                    ` · Event row ${conflict.event_row_id}`}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <span>
+            {coverage.assessment_status === "unsupported"
+              ? "Conflict checks were not assessed for this unsupported rule."
+              : "No duplicate row identity conflicts were found. Cross-event semantic conflict checks remain unavailable."}
+          </span>
+        )}
+        {coverage.conflict_limitation && <p>{coverage.conflict_limitation}</p>}
+      </div>
+      {Array.isArray(coverage.unavailable_reasons) &&
+        coverage.unavailable_reasons.length > 0 && (
+          <div>
+            <strong>Assessment limitations</strong>
+            <ul>
+              {coverage.unavailable_reasons.map((reason: string) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+    </section>
+  );
+}
+
 function SearchChoices({ filters }: { filters: Row }) {
   return (
     <>
@@ -638,6 +885,7 @@ export function Correlations({
   const [signals, setSignals] = useState<Row>();
   const [rules, setRules] = useState<Row[]>([]);
   const [detail, setDetail] = useState<Row>();
+  const [detailLoading, setDetailLoading] = useState(false);
   const [offset, setOffset] = useState(0);
   const [error, setError] = useState("");
   const [progress, setProgress] = useState("");
@@ -645,8 +893,16 @@ export function Correlations({
   const fail = (err: Error) => setError(err.message);
   const load = () =>
     request("siem/correlations?offset=" + offset).then(setSignals);
-  const read = (id: number) =>
-    request("siem/correlations/" + id).then(setDetail);
+  const read = (id: number) => {
+    setError("");
+    setDetailLoading(true);
+    return request("siem/correlations/" + id)
+      .then((result) => {
+        setDetail(result);
+        return result;
+      })
+      .finally(() => setDetailLoading(false));
+  };
   const loadRules = () => request("siem/correlations/rules").then(setRules);
   useEffect(() => {
     load().catch(fail);
@@ -802,6 +1058,11 @@ export function Correlations({
           </button>
         </div>
       </article>
+      {detailLoading && (
+        <p role="status" aria-live="polite">
+          Loading correlation details…
+        </p>
+      )}
       {detail && (
         <article className="records" key={detail.id}>
           <h3>
@@ -901,6 +1162,7 @@ export function Correlations({
             </p>
           ))}
           <Evidence rows={detail.evidence} />
+          <EvidenceCoverage coverage={detail.evidence_coverage} />
         </article>
       )}
     </>

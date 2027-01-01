@@ -57,6 +57,12 @@ CONTROLS = {
     ),
 }
 GLOBAL = {"S3-PUBLIC", "IAM-MFA", "IAM-KEY-AGE"}
+PAB_PROPERTIES = {
+    "BlockPublicAcls": "s3.bucket_public_access_block.block_public_acls",
+    "IgnorePublicAcls": "s3.bucket_public_access_block.ignore_public_acls",
+    "BlockPublicPolicy": "s3.bucket_public_access_block.block_public_policy",
+    "RestrictPublicBuckets": "s3.bucket_public_access_block.restrict_public_buckets",
+}
 LIMITS = (
     "One account and configured regions. Inventory covers the resource types listed here. "
     "S3 covers general-purpose bucket policies and bucket ACLs, not individual objects, access points or independent network paths. "
@@ -100,12 +106,13 @@ def read(action, missing=None, fallback=None, **params):
         raise
 
 
-def bucket_public(s3, bucket, account, account_config, account_error):
+def bucket_public(s3, bucket, account, account_config, account_error, bucket_config=None):
     params = dict(Bucket=bucket, ExpectedBucketOwner=account)
-    config = read(
-        s3.get_public_access_block, "NoSuchPublicAccessBlockConfiguration", {}, **params
-    )
-    bucket_config = config.get("PublicAccessBlockConfiguration", {})
+    if bucket_config is None:
+        config = read(
+            s3.get_public_access_block, "NoSuchPublicAccessBlockConfiguration", {}, **params
+        )
+        bucket_config = config.get("PublicAccessBlockConfiguration", {})
     ignore_acl = bucket_config.get("IgnorePublicAcls") or account_config.get(
         "IgnorePublicAcls"
     )
@@ -154,6 +161,110 @@ def bucket_public(s3, bucket, account, account_config, account_error):
     )
 
 
+def bucket_state_observation(s3, bucket, account, home_region, endpoint_region):
+    """Capture only the typed bucket-level response from the existing read-only GET."""
+    observed_at = None
+    try:
+        response = s3.get_public_access_block(
+            Bucket=bucket,
+            ExpectedBucketOwner=account,
+        )
+        observed_at = now().isoformat()
+    except ClientError as exc:
+        observed_at = now().isoformat()
+        if error_code(exc) == "NoSuchPublicAccessBlockConfiguration":
+            return {
+                "contract_id": "aws.s3.bucket-public-access-block-observation",
+                "contract_version": 1,
+                "source_operation": "s3:GetPublicAccessBlock",
+                "account_id": mask(account),
+                "bucket_id": mask(bucket),
+                "home_region": home_region,
+                "endpoint_region": endpoint_region,
+                "observed_at": observed_at,
+                "status": "configuration_absent",
+                "unavailable_reason": "bucket_configuration_not_configured",
+                "properties": [],
+            }, {}
+        return {
+            "contract_id": "aws.s3.bucket-public-access-block-observation",
+            "contract_version": 1,
+            "source_operation": "s3:GetPublicAccessBlock",
+            "account_id": mask(account),
+            "bucket_id": mask(bucket),
+            "home_region": home_region,
+            "endpoint_region": endpoint_region,
+            "observed_at": observed_at,
+            "status": "unavailable",
+            "unavailable_reason": error_code(exc),
+            "properties": [],
+        }, None
+    except Exception as exc:
+        return {
+            "contract_id": "aws.s3.bucket-public-access-block-observation",
+            "contract_version": 1,
+            "source_operation": "s3:GetPublicAccessBlock",
+            "account_id": mask(account),
+            "bucket_id": mask(bucket),
+            "home_region": home_region,
+            "endpoint_region": endpoint_region,
+            "observed_at": now().isoformat(),
+            "status": "unavailable",
+            "unavailable_reason": error_code(exc),
+            "properties": [],
+        }, None
+
+    configuration = response.get("PublicAccessBlockConfiguration")
+    if not isinstance(configuration, dict):
+        return {
+            "contract_id": "aws.s3.bucket-public-access-block-observation",
+            "contract_version": 1,
+            "source_operation": "s3:GetPublicAccessBlock",
+            "account_id": mask(account),
+            "bucket_id": mask(bucket),
+            "home_region": home_region,
+            "endpoint_region": endpoint_region,
+            "observed_at": observed_at,
+            "status": "unavailable",
+            "unavailable_reason": "configuration_response_not_object",
+            "properties": [],
+        }, None
+
+    properties = []
+    for name, identifier in PAB_PROPERTIES.items():
+        item = {
+            "property_id": identifier,
+            "value_type": "boolean",
+        }
+        if name not in configuration:
+            item.update(
+                presence_state="unavailable",
+                unavailable_reason="response_property_missing",
+            )
+        elif configuration[name] is None:
+            item.update(presence_state="present_null", normalized_value=None)
+        elif type(configuration[name]) is bool:
+            item.update(presence_state="present", normalized_value=configuration[name])
+        else:
+            item.update(
+                presence_state="unavailable",
+                unavailable_reason="response_property_not_boolean",
+            )
+        properties.append(item)
+    return {
+        "contract_id": "aws.s3.bucket-public-access-block-observation",
+        "contract_version": 1,
+        "source_operation": "s3:GetPublicAccessBlock",
+        "account_id": mask(account),
+        "bucket_id": mask(bucket),
+        "home_region": home_region,
+        "endpoint_region": endpoint_region,
+        "observed_at": observed_at,
+        "status": "observed",
+        "properties": properties,
+    }, configuration
+
+
 def buckets(session, region, account):
     api = client(session, "s3", region)
     account_error = None
@@ -170,12 +281,26 @@ def buckets(session, region, account):
     for bucket in pages(api, "list_buckets", "Buckets", MaxBuckets=100):
         name = bucket["Name"]
         home = bucket.get("BucketRegion") or "global"
-        s3 = client(session, "s3", home) if home != "global" and home != region else api
-        try:
-            fails, reason = bucket_public(s3, name, account, config, account_error)
-        except Exception as exc:
-            fails, reason = None, error_code(exc)
-        yield assessment("S3-PUBLIC", home, mask(name), fails, reason)
+        endpoint = home if home != "global" else region
+        s3 = client(session, "s3", endpoint) if endpoint != region else api
+        state, bucket_config = bucket_state_observation(s3, name, account, home, endpoint)
+        if state["status"] == "unavailable":
+            fails, reason = None, "Bucket Public Access Block observation unavailable (" + state["unavailable_reason"] + ")."
+        else:
+            try:
+                fails, reason = bucket_public(
+                    s3,
+                    name,
+                    account,
+                    config,
+                    account_error,
+                    bucket_config=bucket_config,
+                )
+            except Exception as exc:
+                fails, reason = None, error_code(exc)
+        yield assessment("S3-PUBLIC", home, mask(name), fails, reason) | {
+            "stateObservation": state
+        }
 
 
 def mfa_devices(api, user):

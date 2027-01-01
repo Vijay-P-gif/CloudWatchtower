@@ -417,7 +417,14 @@ def test_posture_monitors_all_controls_and_keeps_failures_unknown(monkeypatch):
         name: Mock() for name in ("s3", "s3control", "iam", "ec2", "rds", "cloudtrail")
     }
     monkeypatch.setattr(posture, "client", lambda session, name, region: apis[name])
-    apis["s3"].get_public_access_block.return_value = {}
+    apis["s3"].get_public_access_block.return_value = {
+        "PublicAccessBlockConfiguration": {
+            "BlockPublicAcls": False,
+            "IgnorePublicAcls": False,
+            "BlockPublicPolicy": False,
+            "RestrictPublicBuckets": False,
+        }
+    }
     apis["s3"].get_bucket_policy_status.return_value = {
         "PolicyStatus": {"IsPublic": True}
     }
@@ -494,6 +501,11 @@ def test_posture_monitors_all_controls_and_keeps_failures_unknown(monkeypatch):
         and len(result["inventory"]) == 7
     )
     assert "SensitiveName" not in str(result) and "bucket-private" not in str(result)
+    pab = result["checks"][0]["stateObservation"]
+    assert pab["status"] == "observed"
+    assert pab["bucket_id"] != "bucket-private"
+    assert len(pab["properties"]) == 4
+    assert apis["s3"].get_public_access_block.call_args.kwargs["ExpectedBucketOwner"] == "123456789012"
     apis["s3control"].get_public_access_block.side_effect = denied(
         "GetPublicAccessBlock"
     )

@@ -6,12 +6,20 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from test_app import m, signed_client
+from db_test_support import preserve_sqlite_database
+
 import ai_advice
 import ai_api
 import ai_evidence
 from audit_log import verify
 from ollama_local import LocalError, Ollama, Settings, endpoint
-from test_app import m, signed_client
+
+
+@pytest.fixture(scope="module", autouse=True)
+def restore_shared_database_after_phase_five():
+    with preserve_sqlite_database(m.engine):
+        yield
 
 
 def test_disabled_ai_uses_existing_authentication(monkeypatch):
